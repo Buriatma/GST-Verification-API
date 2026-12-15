@@ -1,4 +1,5 @@
 from flask import Flask, jsonify, request
+from flask_cors import CORS
 import os
 import time
 import requests
@@ -8,6 +9,11 @@ import base64
 from asgiref.wsgi import WsgiToAsgi
 
 app = Flask(__name__)
+
+raw_origins = os.environ.get("CORS_ORIGINS", "*").strip()
+cors_origins = "*" if raw_origins == "*" else [o.strip() for o in raw_origins.split(",") if o.strip()]
+CORS(app, resources={r"/api/*": {"origins": cors_origins}})
+
 asgi_app = WsgiToAsgi(app)
 
 SESSION_TTL_SECONDS = 600  # 10 minutes
