@@ -26,6 +26,19 @@ def _cleanup_expired_sessions():
         gstSessions.pop(sid, None)
 
 
+@app.route("/", methods=["GET"])
+def index():
+    return jsonify({
+        "status": "ok",
+        "service": "GST Verification API",
+        "endpoints": {
+            "health": "GET /health",
+            "getCaptcha": "GET /api/v1/getCaptcha",
+            "getGSTDetails": "POST /api/v1/getGSTDetails",
+        },
+    }), 200
+
+
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({"status": "ok"}), 200
