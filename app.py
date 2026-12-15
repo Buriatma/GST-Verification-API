@@ -1,4 +1,6 @@
-from flask import Flask, jsonify, Response, make_response, request
+from flask import Flask, jsonify, request
+import os
+import time
 import requests
 import uuid
 import base64
@@ -8,33 +10,46 @@ from asgiref.wsgi import WsgiToAsgi
 app = Flask(__name__)
 asgi_app = WsgiToAsgi(app)
 
+SESSION_TTL_SECONDS = 600  # 10 minutes
+REQUEST_TIMEOUT_SECONDS = 15
+
 gstSessions = {}
+
+
+def _cleanup_expired_sessions():
+    now = time.time()
+    expired = [
+        sid for sid, data in gstSessions.items()
+        if now - data.get("created_at", 0) > SESSION_TTL_SECONDS
+    ]
+    for sid in expired:
+        gstSessions.pop(sid, None)
+
+
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({"status": "ok"}), 200
+
 
 @app.route("/api/v1/getCaptcha", methods=["GET"])
 def getCaptcha():
     try:
+        _cleanup_expired_sessions()
         captcha = "https://services.gst.gov.in/services/captcha"
         session = requests.Session()
         id = str(uuid.uuid4())
 
-        response = session.get(
-            "https://services.gst.gov.in/services/searchtp"
+        session.get(
+            "https://services.gst.gov.in/services/searchtp",
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
 
-        captchaResponse = session.get(captcha)
+        captchaResponse = session.get(captcha, timeout=REQUEST_TIMEOUT_SECONDS)
         captchaBase64 = base64.b64encode(captchaResponse.content).decode("utf-8")
 
-        # For Testing Purpose only
-
-        # imageString = f'<img src="data:image/png;base64,{captchaBase64}" alt="captcha">'
-        # with open('captcha.html','w') as f:
-        #     f.write(imageString)   
-        #     f.close()
-
-        #
-
         gstSessions[id] = {
-            "session": session
+            "session": session,
+            "created_at": time.time(),
         }
 
         json_response = {
@@ -43,24 +58,29 @@ def getCaptcha():
         }
 
         return jsonify(json_response)
-    
+
     except Exception as e:
         print(e)
-        return jsonify({"error": "Error in fetching captcha"})
-    
+        return jsonify({"error": "Error in fetching captcha"}), 500
+
 
 @app.route("/api/v1/getGSTDetails", methods=["POST"])
 def getGSTDetails():
     try:
-        sessionId = request.json.get("sessionId")
-        GSTIN = request.json.get("GSTIN")
-        captcha = request.json.get("captcha")
+        _cleanup_expired_sessions()
+        payload = request.get_json(silent=True) or {}
+        sessionId = payload.get("sessionId")
+        GSTIN = payload.get("GSTIN")
+        captcha = payload.get("captcha")
 
-        user = gstSessions.get(sessionId)
+        if not sessionId or not GSTIN or not captcha:
+            return jsonify({"error": "sessionId, GSTIN, and captcha are required"}), 400
 
-        session = user['session']
-        if session is None:
-            return jsonify({"error": "Invalid session id"})
+        user = gstSessions.pop(sessionId, None)
+        if not user or user.get("session") is None:
+            return jsonify({"error": "Invalid or expired session id"}), 400
+
+        session = user["session"]
 
         gstData = {
             "gstin": GSTIN,
@@ -69,16 +89,18 @@ def getGSTDetails():
 
         response = session.post(
             "https://services.gst.gov.in/services/api/search/taxpayerDetails",
-            json=gstData
+            json=gstData,
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
 
         return jsonify(response.json())
-    
+
     except Exception as e:
         print(e)
-        return jsonify({"error": "Error in fetching GST Details"})
+        return jsonify({"error": "Error in fetching GST Details"}), 500
 
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(asgi_app, host='0.0.0.0', port=5001)
+    port = int(os.environ.get("PORT", 5001))
+    uvicorn.run(asgi_app, host="0.0.0.0", port=port)
