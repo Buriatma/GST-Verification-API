@@ -13,4 +13,4 @@ COPY app.py .
 
 EXPOSE 5001
 
-CMD ["sh", "-c", "uvicorn app:asgi_app --host 0.0.0.0 --port ${PORT:-5001}"]
+CMD ["sh", "-c", "gunicorn app:app --bind 0.0.0.0:${PORT:-5001} --workers 1 --threads 16 --timeout 60"]

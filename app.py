@@ -1,12 +1,11 @@
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 import os
+import threading
 import time
 import requests
 import uuid
 import base64
-
-from asgiref.wsgi import WsgiToAsgi
 
 app = Flask(__name__)
 
@@ -14,22 +13,22 @@ raw_origins = os.environ.get("CORS_ORIGINS", "*").strip()
 cors_origins = "*" if raw_origins == "*" else [o.strip() for o in raw_origins.split(",") if o.strip()]
 CORS(app, resources={r"/api/*": {"origins": cors_origins}})
 
-asgi_app = WsgiToAsgi(app)
-
 SESSION_TTL_SECONDS = 600  # 10 minutes
 REQUEST_TIMEOUT_SECONDS = 15
 
 gstSessions = {}
+sessions_lock = threading.Lock()
 
 
 def _cleanup_expired_sessions():
     now = time.time()
-    expired = [
-        sid for sid, data in gstSessions.items()
-        if now - data.get("created_at", 0) > SESSION_TTL_SECONDS
-    ]
-    for sid in expired:
-        gstSessions.pop(sid, None)
+    with sessions_lock:
+        expired = [
+            sid for sid, data in gstSessions.items()
+            if now - data.get("created_at", 0) > SESSION_TTL_SECONDS
+        ]
+        for sid in expired:
+            gstSessions.pop(sid, None)
 
 
 @app.route("/", methods=["GET"])
@@ -66,10 +65,11 @@ def getCaptcha():
         captchaResponse = session.get(captcha, timeout=REQUEST_TIMEOUT_SECONDS)
         captchaBase64 = base64.b64encode(captchaResponse.content).decode("utf-8")
 
-        gstSessions[id] = {
-            "session": session,
-            "created_at": time.time(),
-        }
+        with sessions_lock:
+            gstSessions[id] = {
+                "session": session,
+                "created_at": time.time(),
+            }
 
         json_response = {
             "sessionId": id,
@@ -95,7 +95,8 @@ def getGSTDetails():
         if not sessionId or not GSTIN or not captcha:
             return jsonify({"error": "sessionId, GSTIN, and captcha are required"}), 400
 
-        user = gstSessions.pop(sessionId, None)
+        with sessions_lock:
+            user = gstSessions.pop(sessionId, None)
         if not user or user.get("session") is None:
             return jsonify({"error": "Invalid or expired session id"}), 400
 
@@ -120,6 +121,5 @@ def getGSTDetails():
 
 
 if __name__ == "__main__":
-    import uvicorn
     port = int(os.environ.get("PORT", 5001))
-    uvicorn.run(asgi_app, host="0.0.0.0", port=port)
+    app.run(host="0.0.0.0", port=port)
